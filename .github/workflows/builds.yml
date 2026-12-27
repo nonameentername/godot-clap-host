@@ -128,3 +128,24 @@ jobs:
           '
             rm -f /tmp/test_clap.wav
           done
+
+      - name: Setup Godot
+        uses: chickensoft-games/setup-godot@v2
+        with:
+          version: 4.8.0
+          use-dotnet: false
+          include-templates: false
+
+      - name: Install godot-audio-plugin-host via godot-package
+        run: |
+          godot --headless -s package.gd install
+
+      - name: Godot import
+        continue-on-error: true
+        run: |
+          godot --headless --import
+
+      - name: Verify godot-clap-host in Godot
+        run: |
+          CLAP_TEST_PLUGIN="$(realpath build/linux/debug/tests/simple_plugin.clap)#com.nonameentername.simple_plugin" \
+            godot --headless --audio-driver Dummy -s claphost_run_scene.gd --quit-after 300 2> /dev/null | grep 'it works!'

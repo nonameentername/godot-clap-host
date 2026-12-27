@@ -1,8 +1,15 @@
+GODOT ?= godot
+
 all: ubuntu mingw osxcross
+
+godot-install:
+	$(GODOT) --headless -s package.gd install
 
 dev-build:
 	cmake -S . -B build/dev -DCMAKE_BUILD_TYPE=Debug
 	cmake --build build/dev -j
+	mkdir -p addons/audio-plugin-host/bin/linux/backends
+	cp -f build/dev/backends/libaudio_plugin_host_clap.so addons/audio-plugin-host/bin/linux/backends/
 
 test-cli: dev-build
 	./build/dev/vcpkg_installed/x64-linux/tools/audio-plugin-host/audio-plugin-host \
@@ -15,8 +22,14 @@ test-cli: dev-build
 		--info --param gain=0.5 --out build/dev/test_clap.wav \
 		"$$(realpath build/dev/tests/simple_plugin.clap)#com.nonameentername.simple_plugin"
 
+test-godot: dev-build
+	$(GODOT) --headless --audio-driver Dummy -s claphost_run_scene.gd --quit-after 300
+
 format:
 	clang-format -i src/*.cpp src/*.h tests/simple_plugin/*.c
+	@if command -v gdformat >/dev/null 2>&1; then \
+		gdformat main.gd package.gd claphost_run_scene.gd; \
+	fi
 
 SHELL_COMMAND = bash
 
@@ -65,4 +78,4 @@ osxcross-release:
 clean:
 	rm -rf build addons/audio-plugin-host vcpkg_installed
 
-.PHONY: all dev-build test-cli format docker-ubuntu shell-ubuntu ubuntu ubuntu-debug ubuntu-release docker-mingw shell-mingw mingw mingw-debug mingw-release docker-osxcross shell-osxcross osxcross osxcross-debug osxcross-release clean
+.PHONY: all godot-install dev-build test-cli test-godot format docker-ubuntu shell-ubuntu ubuntu ubuntu-debug ubuntu-release docker-mingw shell-mingw mingw mingw-debug mingw-release docker-osxcross shell-osxcross osxcross osxcross-debug osxcross-release clean

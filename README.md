@@ -39,6 +39,17 @@ git submodule update --init --recursive
 make dev-build
 ```
 
+3. *(Optional)* Run the standalone CLI test or install `godot-audio-plugin-host` via `godot-package` to open/run the project in Godot 4.8:
+
+```bash
+# Test via standalone audio-plugin-host CLI:
+make test-cli
+
+# Download addons/audio-plugin-host/ via godot-package and run in Godot 4.8:
+godot --headless -s package.gd install
+make test-godot
+```
+
 ### All Platforms (Docker)
 
 ```bash

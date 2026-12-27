@@ -31,6 +31,8 @@ endif()
 
 project(godot-clap-host VERSION 0.1.0 LANGUAGES C CXX)
 
+file(WRITE "${CMAKE_BINARY_DIR}/.gdignore" "")
+
 message(STATUS "VCPKG_TARGET_TRIPLET: ${VCPKG_TARGET_TRIPLET}")
 message(STATUS "CMAKE_TOOLCHAIN_FILE: ${CMAKE_TOOLCHAIN_FILE}")
 
