@@ -4,8 +4,19 @@ dev-build:
 	cmake -S . -B build/dev -DCMAKE_BUILD_TYPE=Debug
 	cmake --build build/dev -j
 
+test-cli: dev-build
+	./build/dev/vcpkg_installed/x64-linux/tools/audio-plugin-host/audio-plugin-host \
+		--backends-dir ./build/dev/backends \
+		--search-path clap=./build/dev/tests \
+		--list | grep 'simple_plugin.clap#com.nonameentername.simple_plugin'
+	./build/dev/vcpkg_installed/x64-linux/tools/audio-plugin-host/audio-plugin-host \
+		--backends-dir ./build/dev/backends \
+		--search-path clap=./build/dev/tests \
+		--info --param gain=0.5 --out build/dev/test_clap.wav \
+		"$$(realpath build/dev/tests/simple_plugin.clap)#com.nonameentername.simple_plugin"
+
 format:
-	clang-format -i src/*.cpp src/*.h
+	clang-format -i src/*.cpp src/*.h tests/simple_plugin/*.c
 
 SHELL_COMMAND = bash
 
@@ -54,4 +65,4 @@ osxcross-release:
 clean:
 	rm -rf build addons/audio-plugin-host vcpkg_installed
 
-.PHONY: all dev-build format docker-ubuntu shell-ubuntu ubuntu ubuntu-debug ubuntu-release docker-mingw shell-mingw mingw mingw-debug mingw-release docker-osxcross shell-osxcross osxcross osxcross-debug osxcross-release clean
+.PHONY: all dev-build test-cli format docker-ubuntu shell-ubuntu ubuntu ubuntu-debug ubuntu-release docker-mingw shell-mingw mingw mingw-debug mingw-release docker-osxcross shell-osxcross osxcross osxcross-debug osxcross-release clean

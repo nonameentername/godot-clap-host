@@ -1,0 +1,1 @@
+addons/audio-plugin-host/bin/*/backends/*

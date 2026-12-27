@@ -47,6 +47,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 option(ENABLE_ASAN "Enable AddressSanitizer (address,undefined)" OFF)
+option(CLAP_HOST_BUILD_TESTS "Build self-contained simple CLAP test plugin" ON)
 
 find_package(audio-plugin-host CONFIG REQUIRED)
 find_package(clap CONFIG REQUIRED)
@@ -82,6 +83,26 @@ endif()
 if(MINGW)
     set_target_properties(audio_plugin_host_clap PROPERTIES PREFIX "")
     target_link_options(audio_plugin_host_clap PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+if(CLAP_HOST_BUILD_TESTS)
+    add_library(simple_plugin MODULE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/simple_plugin/simple_plugin.c
+    )
+    target_link_libraries(simple_plugin PRIVATE clap)
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(simple_plugin PRIVATE m)
+    endif()
+    set_target_properties(simple_plugin PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "simple_plugin"
+        SUFFIX ".clap"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+    )
+    if(MINGW)
+        target_link_options(simple_plugin PRIVATE -static -static-libgcc)
+    endif()
 endif()
 
 if(ENABLE_ASAN AND UNIX)
