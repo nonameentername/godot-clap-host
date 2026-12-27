@@ -1,0 +1,27 @@
+# Build artifacts
+build/
+vcpkg_installed/
+compile_commands.json
+.cache/
+
+# Local Godot test addon files
+addons/audio-plugin-host/
+
+# Compiled binaries & release archives
+*.so
+*.dylib
+*.dll
+*.a
+*.lib
+*.exp
+*.pdb
+*.o
+*.obj
+*.zip
+*.wav
+
+# Godot / IDE files
+.godot/
+.DS_Store
+.vscode/
+.idea/

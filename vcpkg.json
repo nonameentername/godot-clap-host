@@ -1,0 +1,13 @@
+{
+  "name": "godot-clap-host",
+  "version": "0.1.0",
+  "dependencies": [
+    {
+      "name": "audio-plugin-host",
+      "features": [
+        "cli"
+      ]
+    },
+    "clap-cleveraudio"
+  ]
+}

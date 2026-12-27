@@ -1,0 +1,56 @@
+godot-clap-host
+===============
+
+[![builds](https://github.com/nonameentername/godot-clap-host/actions/workflows/builds.yml/badge.svg)](https://github.com/nonameentername/godot-clap-host/actions/workflows/builds.yml)
+[![docker_builds](https://github.com/nonameentername/godot-clap-host/actions/workflows/build_images.yml/badge.svg)](https://github.com/nonameentername/godot-clap-host/actions/workflows/build_images.yml)
+
+CLAP audio plugin backend for [godot-audio-plugin-host](https://github.com/nonameentername/godot-audio-plugin-host).
+
+This repository builds the dynamic `audio_plugin_host_clap` backend library loaded at runtime by `godot-audio-plugin-host` (both inside Godot and from the standalone `audio-plugin-host` CLI).
+
+How to Install
+--------------
+
+Install alongside `godot-audio-plugin-host` using `godot-package` or by extracting the release archives into your Godot project:
+
+```gdscript
+extends "res://addons/godot-package/package.gd"
+
+func _requirements():
+	dependency("nonameentername/godot-audio-plugin-host", {"tag": "v0.1.0"})
+	dependency("nonameentername/godot-clap-host", {"tag": "v0.1.0"})
+```
+
+How to Build
+------------
+
+### Local Development Build
+
+1. Initialize git submodules and bootstrap `vcpkg`:
+
+```bash
+git submodule update --init --recursive
+./modules/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+```
+
+2. Build the backend shared library (`vcpkg` automatically installs `audio-plugin-host` and `clap-cleveraudio`):
+
+```bash
+make dev-build
+```
+
+### All Platforms (Docker)
+
+```bash
+# build all platforms
+make all
+
+# build for ubuntu
+make ubuntu
+
+# build for windows
+make mingw
+
+# build for macOS
+make osxcross
+```
