@@ -8,6 +8,11 @@ CLAP audio plugin backend for [godot-audio-plugin-host](https://github.com/nonam
 
 This repository builds the dynamic `audio_plugin_host_clap` backend library loaded at runtime by `godot-audio-plugin-host` (both inside Godot and from the standalone `audio-plugin-host` CLI).
 
+Projects using godot-clap-host
+------------------------------
+
+* [godot-clap-host-example](https://github.com/nonameentername/godot-clap-host-example) - Simple godot-clap-host example.
+
 How to Install
 --------------
 
@@ -17,8 +22,8 @@ Install alongside `godot-audio-plugin-host` using `godot-package` or by extracti
 extends "res://addons/godot-package/package.gd"
 
 func _requirements():
-	dependency("nonameentername/godot-audio-plugin-host", {"tag": "v0.1.0"})
-	dependency("nonameentername/godot-clap-host", {"tag": "v0.1.0"})
+	dependency("nonameentername/godot-audio-plugin-host", {"tag": "v0.1.0-beta.1"})
+	dependency("nonameentername/godot-clap-host", {"tag": "v0.1.0-beta.1"})
 ```
 
 How to Build
