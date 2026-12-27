@@ -15,6 +15,8 @@ func _resolve_test_plugin_uri() -> String:
 	var base_dir := ProjectSettings.globalize_path("res://")
 	var candidates := [
 		base_dir.path_join("build/linux/debug/tests/simple_plugin.clap"),
+		base_dir.path_join("build/windows/debug/tests/simple_plugin.clap"),
+		base_dir.path_join("build/macos/debug/tests/simple_plugin.clap"),
 		base_dir.path_join("build/dev/tests/simple_plugin.clap"),
 	]
 	for path in candidates:
