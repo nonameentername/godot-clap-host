@@ -1,0 +1,5 @@
+*audio_plugin_host_dummy*
+*.pdb
+*.exp
+*.lib
+*.a
