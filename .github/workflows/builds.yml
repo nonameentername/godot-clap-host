@@ -228,11 +228,11 @@ jobs:
           CLI="build/linux/debug/vcpkg_installed/x64-linux/tools/audio-plugin-host/audio-plugin-host"
           chmod +x "$CLI"
           TEST_DIR="$(realpath build/linux/debug/tests)"
-          PLUGIN_URI="${TEST_DIR}/simple_plugin.clap#com.nonameentername.simple_plugin"
+          PLUGIN_URI="clap://com.nonameentername.simple_plugin"
 
           for backend_dir in "build/linux/debug/backends" "addons/audio-plugin-host/bin/linux/backends"; do
             echo "=== Testing $backend_dir ==="
-            "$CLI" --backends-dir "$backend_dir" --search-path "clap=${TEST_DIR}" --list | grep "$PLUGIN_URI"
+            "$CLI" --backends-dir "$backend_dir" --search-path "clap=${TEST_DIR}" --list | grep -F "$PLUGIN_URI"
             "$CLI" --backends-dir "$backend_dir" --search-path "clap=${TEST_DIR}" \
               --info --param gain=0.5 --out /tmp/test_clap.wav "$PLUGIN_URI"
             python3 -c '
@@ -267,7 +267,7 @@ jobs:
 
       - name: Verify godot-clap-host in Godot
         run: |
-          CLAP_TEST_PLUGIN="$(realpath build/linux/debug/tests/simple_plugin.clap)#com.nonameentername.simple_plugin" \
+          CLAP_PATH="$(realpath build/linux/debug/tests)" \
             godot --headless --audio-driver Dummy -s claphost_run_scene.gd --quit-after 300 2> /dev/null | grep 'it works!'
 
   verify-windows-build:
@@ -299,11 +299,11 @@ jobs:
         run: |
           CLI="./build/windows/debug/vcpkg_installed/x64-mingw-static/tools/audio-plugin-host/audio-plugin-host.exe"
           TEST_DIR="$(cygpath -w "$(realpath build/windows/debug/tests)")"
-          PLUGIN_URI="${TEST_DIR}\\simple_plugin.clap#com.nonameentername.simple_plugin"
+          PLUGIN_URI="clap://com.nonameentername.simple_plugin"
 
           for backend_dir in "build/windows/debug/backends" "addons/audio-plugin-host/bin/windows/backends"; do
             echo "=== Testing $backend_dir ==="
-            "$CLI" --backends-dir "$backend_dir" --search-path "clap=${TEST_DIR}" --list | grep -F "simple_plugin.clap#com.nonameentername.simple_plugin"
+            "$CLI" --backends-dir "$backend_dir" --search-path "clap=${TEST_DIR}" --list | grep -F "$PLUGIN_URI"
             "$CLI" --backends-dir "$backend_dir" --search-path "clap=${TEST_DIR}" \
               --info --param gain=0.5 --out test_clap.wav "$PLUGIN_URI"
             python -c '
@@ -338,8 +338,8 @@ jobs:
 
       - name: Verify godot-clap-host in Godot
         run: |
-          TEST_PLUGIN="$(cygpath -w "$(realpath build/windows/debug/tests/simple_plugin.clap)")#com.nonameentername.simple_plugin"
-          (CLAP_TEST_PLUGIN="$TEST_PLUGIN" godot --headless --audio-driver Dummy -s claphost_run_scene.gd --quit-after 300 2> NUL || true) | grep 'it works!'
+          TEST_DIR="$(cygpath -w "$(realpath build/windows/debug/tests)")"
+          (CLAP_PATH="$TEST_DIR" godot --headless --audio-driver Dummy -s claphost_run_scene.gd --quit-after 300 2> NUL || true) | grep 'it works!'
 
   verify-macos-build:
     name: Verify MacOS build
@@ -375,7 +375,7 @@ jobs:
           CLI="build/macos/debug/bin/audio-plugin-host"
           chmod +x "$CLI"
           TEST_DIR="$(realpath build/macos/debug/tests)"
-          PLUGIN_URI="${TEST_DIR}/simple_plugin.clap#com.nonameentername.simple_plugin"
+          PLUGIN_URI="clap://com.nonameentername.simple_plugin"
 
           for backend_dir in "build/macos/debug/backends" "addons/audio-plugin-host/bin/macos/backends"; do
             echo "=== Testing $backend_dir ==="
@@ -414,7 +414,7 @@ jobs:
 
       - name: Verify godot-clap-host in Godot
         run: |
-          CLAP_TEST_PLUGIN="$(realpath build/macos/debug/tests/simple_plugin.clap)#com.nonameentername.simple_plugin" \
+          CLAP_PATH="$(realpath build/macos/debug/tests)" \
             godot --headless --audio-driver Dummy -s claphost_run_scene.gd --quit-after 300 2> /dev/null | grep 'it works!'
 
   publish_artifacts:
