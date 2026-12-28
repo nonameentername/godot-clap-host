@@ -15,15 +15,16 @@ test-cli: dev-build
 	./build/dev/vcpkg_installed/x64-linux/tools/audio-plugin-host/audio-plugin-host \
 		--backends-dir ./build/dev/backends \
 		--search-path clap=./build/dev/tests \
-		--list | grep 'simple_plugin.clap#com.nonameentername.simple_plugin'
+		--list | grep 'clap://com.nonameentername.simple_plugin'
 	./build/dev/vcpkg_installed/x64-linux/tools/audio-plugin-host/audio-plugin-host \
 		--backends-dir ./build/dev/backends \
 		--search-path clap=./build/dev/tests \
 		--info --param gain=0.5 --out build/dev/test_clap.wav \
-		"$$(realpath build/dev/tests/simple_plugin.clap)#com.nonameentername.simple_plugin"
+		"clap://com.nonameentername.simple_plugin"
 
 test-godot: dev-build
-	$(GODOT) --headless --audio-driver Dummy -s claphost_run_scene.gd --quit-after 300
+	CLAP_PATH="$$(realpath build/dev/tests)" \
+		$(GODOT) --headless --audio-driver Dummy -s claphost_run_scene.gd --quit-after 300
 
 format:
 	clang-format -i src/*.cpp src/*.h tests/simple_plugin/*.c

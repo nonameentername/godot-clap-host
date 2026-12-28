@@ -297,6 +297,11 @@ bool parse_clap_uri(const std::string &uri, std::string &out_bundle_path, std::s
     }
 
     const std::string lower = to_lower_ascii(uri);
+    if (lower.rfind("clap://", 0) == 0) {
+        out_plugin_id = uri.substr(7);
+        return !out_plugin_id.empty();
+    }
+
     const size_t split = lower.find(".clap#");
     if (split != std::string::npos) {
         out_bundle_path = uri.substr(0, split + 5);
@@ -317,33 +322,31 @@ std::vector<std::string> get_search_directories(const std::string &custom_search
 
     if (!custom_search_path.empty()) {
         split_path_list(custom_search_path, dirs);
-    }
-
-    if (const char *env_clap = std::getenv("CLAP_PATH")) {
+    } else if (const char *env_clap = std::getenv("CLAP_PATH"); env_clap != nullptr && env_clap[0] != '\0') {
         split_path_list(env_clap, dirs);
-    }
-
-#if defined(_WIN32)
-    if (const char *common_files = std::getenv("COMMONPROGRAMFILES")) {
-        dirs.push_back((fs::path(common_files) / "CLAP").string());
     } else {
-        dirs.push_back("C:\\Program Files\\Common Files\\CLAP");
-    }
-    if (const char *local_app_data = std::getenv("LOCALAPPDATA")) {
-        dirs.push_back((fs::path(local_app_data) / "Programs" / "Common" / "CLAP").string());
-    }
+#if defined(_WIN32)
+        if (const char *common_files = std::getenv("COMMONPROGRAMFILES")) {
+            dirs.push_back((fs::path(common_files) / "CLAP").string());
+        } else {
+            dirs.push_back("C:\\Program Files\\Common Files\\CLAP");
+        }
+        if (const char *local_app_data = std::getenv("LOCALAPPDATA")) {
+            dirs.push_back((fs::path(local_app_data) / "Programs" / "Common" / "CLAP").string());
+        }
 #elif defined(__APPLE__)
-    dirs.push_back("/Library/Audio/Plug-Ins/CLAP");
-    if (const char *home = std::getenv("HOME")) {
-        dirs.push_back((fs::path(home) / "Library" / "Audio" / "Plug-Ins" / "CLAP").string());
-    }
+        dirs.push_back("/Library/Audio/Plug-Ins/CLAP");
+        if (const char *home = std::getenv("HOME")) {
+            dirs.push_back((fs::path(home) / "Library" / "Audio" / "Plug-Ins" / "CLAP").string());
+        }
 #else
-    dirs.push_back("/usr/lib/clap");
-    dirs.push_back("/usr/local/lib/clap");
-    if (const char *home = std::getenv("HOME")) {
-        dirs.push_back((fs::path(home) / ".clap").string());
-    }
+        dirs.push_back("/usr/lib/clap");
+        dirs.push_back("/usr/local/lib/clap");
+        if (const char *home = std::getenv("HOME")) {
+            dirs.push_back((fs::path(home) / ".clap").string());
+        }
 #endif
+    }
 
     // Deduplicate while preserving order
     std::vector<std::string> unique_dirs;
@@ -360,20 +363,32 @@ std::vector<std::string> get_search_directories(const std::string &custom_search
     return unique_dirs;
 }
 
-std::vector<DiscoveredPlugin> scan_plugins(const std::string &custom_search_path, bool include_names) {
-    std::vector<DiscoveredPlugin> results;
+namespace {
+
+std::vector<std::string> discover_clap_bundles(const std::string &custom_search_path) {
     std::vector<std::string> bundle_paths;
     std::unordered_set<std::string> seen_bundles;
 
     const auto search_dirs = get_search_directories(custom_search_path);
     for (const auto &dir : search_dirs) {
         std::error_code ec;
-        if (!fs::is_directory(fs::path(dir), ec)) {
+        const fs::path root(dir);
+        if (!fs::exists(root, ec)) {
+            continue;
+        }
+        if (ends_with_clap(root.filename().string())) {
+            const std::string canon = canonical_or_raw(root.string());
+            if (seen_bundles.insert(canon).second) {
+                bundle_paths.push_back(canon);
+            }
+            continue;
+        }
+        if (!fs::is_directory(root, ec)) {
             continue;
         }
 
         auto opts = fs::directory_options::follow_directory_symlink | fs::directory_options::skip_permission_denied;
-        for (fs::recursive_directory_iterator it(fs::path(dir), opts, ec), end; !ec && it != end; it.increment(ec)) {
+        for (fs::recursive_directory_iterator it(root, opts, ec), end; !ec && it != end; it.increment(ec)) {
             const fs::path p = it->path();
             const std::string filename = p.filename().string();
             if (!ends_with_clap(filename)) {
@@ -393,6 +408,46 @@ std::vector<DiscoveredPlugin> scan_plugins(const std::string &custom_search_path
     }
 
     std::sort(bundle_paths.begin(), bundle_paths.end());
+    return bundle_paths;
+}
+
+} // namespace
+
+bool resolve_clap_uri(const std::string &custom_search_path, const std::string &uri, std::string &out_bundle_path,
+                      std::string &out_plugin_id) {
+    if (!parse_clap_uri(uri, out_bundle_path, out_plugin_id)) {
+        return false;
+    }
+    if (!out_bundle_path.empty()) {
+        return true;
+    }
+
+    const auto bundle_paths = discover_clap_bundles(custom_search_path);
+    for (const auto &bundle_path : bundle_paths) {
+        auto mod = ClapModule::acquire(bundle_path);
+        if (!mod) {
+            continue;
+        }
+        const clap_plugin_factory_t *factory = mod->get_plugin_factory();
+        if (factory == nullptr || factory->get_plugin_count == nullptr || factory->get_plugin_descriptor == nullptr) {
+            continue;
+        }
+        const uint32_t count = factory->get_plugin_count(factory);
+        for (uint32_t i = 0; i < count; ++i) {
+            const clap_plugin_descriptor_t *desc = factory->get_plugin_descriptor(factory, i);
+            if (desc != nullptr && desc->id != nullptr && out_plugin_id == desc->id) {
+                out_bundle_path = bundle_path;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::vector<DiscoveredPlugin> scan_plugins(const std::string &custom_search_path, bool include_names) {
+    std::vector<DiscoveredPlugin> results;
+    std::unordered_set<std::string> seen_ids;
+    const auto bundle_paths = discover_clap_bundles(custom_search_path);
 
     for (const auto &bundle_path : bundle_paths) {
         auto mod = ClapModule::acquire(bundle_path);
@@ -410,8 +465,11 @@ std::vector<DiscoveredPlugin> scan_plugins(const std::string &custom_search_path
             if (desc == nullptr || desc->id == nullptr || desc->id[0] == '\0') {
                 continue;
             }
+            if (!seen_ids.insert(desc->id).second) {
+                continue;
+            }
             DiscoveredPlugin info;
-            info.uri = bundle_path + "#" + desc->id;
+            info.uri = std::string("clap://") + desc->id;
             if (include_names) {
                 info.name = (desc->name != nullptr && desc->name[0] != '\0') ? desc->name : desc->id;
             }
@@ -422,10 +480,10 @@ std::vector<DiscoveredPlugin> scan_plugins(const std::string &custom_search_path
     return results;
 }
 
-std::string resolve_plugin_name(const std::string &uri) {
+std::string resolve_plugin_name(const std::string &custom_search_path, const std::string &uri) {
     std::string bundle_path;
     std::string target_id;
-    if (!parse_clap_uri(uri, bundle_path, target_id)) {
+    if (!resolve_clap_uri(custom_search_path, uri, bundle_path, target_id)) {
         return {};
     }
 
@@ -454,9 +512,9 @@ std::string resolve_plugin_name(const std::string &uri) {
 
 // --- ClapInstance ---
 
-ClapInstance::ClapInstance(double sr, int32_t block_size)
+ClapInstance::ClapInstance(double sr, int32_t block_size, std::string custom_search_path)
     : sample_rate(sr > 0.0 ? sr : 48000.0), max_frames(block_size > 0 ? block_size : 512),
-      main_thread_id(std::this_thread::get_id()) {
+      search_path(std::move(custom_search_path)), main_thread_id(std::this_thread::get_id()) {
     init_host_structs();
     process_in_events.reserve(256);
 }
@@ -715,8 +773,8 @@ bool ClapInstance::load_plugin(const std::string &uri) {
 
     std::string bundle_path;
     std::string target_id;
-    if (!parse_clap_uri(uri, bundle_path, target_id)) {
-        std::fprintf(stderr, "clap-host: invalid CLAP URI '%s'\n", uri.c_str());
+    if (!resolve_clap_uri(search_path, uri, bundle_path, target_id)) {
+        std::fprintf(stderr, "clap-host: invalid or unresolved CLAP URI '%s'\n", uri.c_str());
         return false;
     }
 

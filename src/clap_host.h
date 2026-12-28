@@ -58,25 +58,31 @@ public:
 };
 
 /**
- * Parse a CLAP URI of the form "<bundle_path>#<plugin_id>" or plain "<bundle_path>".
- * Returns true if the bundle path looks like a .clap plugin.
+ * Parse a CLAP URI of the form "clap://<plugin_id>", "<bundle_path>#<plugin_id>", or plain "<bundle_path>".
+ * For portable "clap://" URIs, out_bundle_path is left empty and resolved via search paths.
  */
 bool parse_clap_uri(const std::string &uri, std::string &out_bundle_path, std::string &out_plugin_id);
 
 /**
- * Collect default OS CLAP search directories combined with CLAP_PATH and custom search_path.
+ * Resolve a CLAP URI (portable "clap://<plugin_id>" or explicit path) to a concrete bundle path and plugin ID.
+ */
+bool resolve_clap_uri(const std::string &custom_search_path, const std::string &uri, std::string &out_bundle_path,
+                      std::string &out_plugin_id);
+
+/**
+ * Collect CLAP search directories: custom_search_path (if set), else CLAP_PATH (if set), else default OS dirs.
  */
 std::vector<std::string> get_search_directories(const std::string &custom_search_path);
 
 /**
- * Scan search directories and enumerate all available CLAP plugins.
+ * Scan search directories and enumerate all available CLAP plugins (emitting portable "clap://<id>" URIs).
  */
 std::vector<DiscoveredPlugin> scan_plugins(const std::string &custom_search_path, bool include_names);
 
 /**
  * Resolve the display name of a single CLAP plugin URI.
  */
-std::string resolve_plugin_name(const std::string &uri);
+std::string resolve_plugin_name(const std::string &custom_search_path, const std::string &uri);
 
 /**
  * Concrete per-slot CLAP plugin host instance backing AudioPluginHostBackendInstance.
@@ -133,6 +139,7 @@ private:
     double sample_rate = 48000.0;
     int32_t max_frames = 512;
     int64_t steady_time = 0;
+    std::string search_path;
 
     std::string loaded_uri;
     std::string plugin_id;
@@ -226,7 +233,7 @@ private:
     static bool CLAP_ABI out_events_try_push(const clap_output_events_t *list, const clap_event_header_t *event);
 
 public:
-    ClapInstance(double sample_rate, int32_t block_size);
+    ClapInstance(double sample_rate, int32_t block_size, std::string search_path = {});
     ~ClapInstance();
 
     ClapInstance(const ClapInstance &) = delete;

@@ -12,6 +12,9 @@ func _resolve_test_plugin_uri() -> String:
 	if not env_uri.is_empty():
 		return env_uri
 
+	if not OS.get_environment("CLAP_PATH").is_empty():
+		return "clap://com.nonameentername.simple_plugin"
+
 	var base_dir := ProjectSettings.globalize_path("res://")
 	var candidates := [
 		base_dir.path_join("build/linux/debug/tests/simple_plugin.clap"),
