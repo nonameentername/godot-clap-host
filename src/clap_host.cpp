@@ -17,8 +17,10 @@
 #elif defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
+#include <poll.h>
 #else
 #include <dlfcn.h>
+#include <poll.h>
 #endif
 
 namespace clap_backend {
@@ -552,6 +554,28 @@ void ClapInstance::init_host_structs() {
     host_note_ports.rescan = host_note_ports_rescan;
 
     host_latency.changed = host_latency_changed;
+
+    host_state.mark_dirty = host_state_mark_dirty;
+
+    host_gui.resize_hints_changed = host_gui_resize_hints_changed;
+    host_gui.request_resize = host_gui_request_resize;
+    host_gui.request_show = host_gui_request_show;
+    host_gui.request_hide = host_gui_request_hide;
+    host_gui.closed = host_gui_closed;
+
+    host_timer_support.register_timer = host_timer_register;
+    host_timer_support.unregister_timer = host_timer_unregister;
+
+#if !defined(_WIN32)
+    host_posix_fd_support.register_fd = host_posix_fd_register;
+    host_posix_fd_support.modify_fd = host_posix_fd_modify;
+    host_posix_fd_support.unregister_fd = host_posix_fd_unregister;
+#endif
+}
+
+void ClapInstance::set_main_thread_to_current() {
+    std::lock_guard<std::mutex> lock(thread_id_mutex);
+    main_thread_id = std::this_thread::get_id();
 }
 
 const void *CLAP_ABI ClapInstance::host_get_extension(const clap_host_t *host, const char *extension_id) {
@@ -577,6 +601,20 @@ const void *CLAP_ABI ClapInstance::host_get_extension(const clap_host_t *host, c
     if (std::strcmp(extension_id, CLAP_EXT_LATENCY) == 0) {
         return &self->host_latency;
     }
+    if (std::strcmp(extension_id, CLAP_EXT_STATE) == 0) {
+        return &self->host_state;
+    }
+    if (std::strcmp(extension_id, CLAP_EXT_GUI) == 0) {
+        return &self->host_gui;
+    }
+    if (std::strcmp(extension_id, CLAP_EXT_TIMER_SUPPORT) == 0) {
+        return &self->host_timer_support;
+    }
+#if !defined(_WIN32)
+    if (std::strcmp(extension_id, CLAP_EXT_POSIX_FD_SUPPORT) == 0) {
+        return &self->host_posix_fd_support;
+    }
+#endif
     return nullptr;
 }
 
@@ -609,10 +647,12 @@ bool CLAP_ABI ClapInstance::host_is_main_thread(const clap_host_t *host) {
     if (!self) {
         return false;
     }
-    if (self->in_audio_process.load(std::memory_order_acquire)) {
+    const auto tid = std::this_thread::get_id();
+    std::lock_guard<std::mutex> lock(self->thread_id_mutex);
+    if (self->in_audio_process.load(std::memory_order_acquire) && tid == self->audio_thread_id) {
         return false;
     }
-    return std::this_thread::get_id() == self->main_thread_id;
+    return tid == self->main_thread_id;
 }
 
 bool CLAP_ABI ClapInstance::host_is_audio_thread(const clap_host_t *host) {
@@ -620,10 +660,21 @@ bool CLAP_ABI ClapInstance::host_is_audio_thread(const clap_host_t *host) {
     if (!self) {
         return false;
     }
-    return self->in_audio_process.load(std::memory_order_acquire);
+    if (!self->in_audio_process.load(std::memory_order_acquire)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(self->thread_id_mutex);
+    return std::this_thread::get_id() == self->audio_thread_id;
 }
 
-void CLAP_ABI ClapInstance::host_params_rescan(const clap_host_t *, clap_param_rescan_flags) {
+void CLAP_ABI ClapInstance::host_params_rescan(const clap_host_t *host, clap_param_rescan_flags flags) {
+    auto *self = static_cast<ClapInstance *>(host ? host->host_data : nullptr);
+    if (!self) {
+        return;
+    }
+    if ((flags & CLAP_PARAM_RESCAN_VALUES) != 0u || (flags & CLAP_PARAM_RESCAN_ALL) != 0u) {
+        self->params_rescan_values_requested.store(true, std::memory_order_relaxed);
+    }
 }
 
 void CLAP_ABI ClapInstance::host_params_clear(const clap_host_t *, clap_id, clap_param_clear_flags) {
@@ -651,6 +702,133 @@ void CLAP_ABI ClapInstance::host_note_ports_rescan(const clap_host_t *, uint32_t
 
 void CLAP_ABI ClapInstance::host_latency_changed(const clap_host_t *) {
 }
+
+void CLAP_ABI ClapInstance::host_state_mark_dirty(const clap_host_t *) {
+}
+
+void CLAP_ABI ClapInstance::host_gui_resize_hints_changed(const clap_host_t *) {
+}
+
+bool CLAP_ABI ClapInstance::host_gui_request_resize(const clap_host_t *host, uint32_t width, uint32_t height) {
+    auto *self = static_cast<ClapInstance *>(host ? host->host_data : nullptr);
+    if (!self || width == 0u || height == 0u) {
+        return false;
+    }
+    if (self->ui_callbacks.request_resize) {
+        return self->ui_callbacks.request_resize(self->ui_callbacks.host_data, static_cast<int32_t>(width),
+                                                 static_cast<int32_t>(height)) != 0;
+    }
+    return false;
+}
+
+bool CLAP_ABI ClapInstance::host_gui_request_show(const clap_host_t *) {
+    return true;
+}
+
+bool CLAP_ABI ClapInstance::host_gui_request_hide(const clap_host_t *host) {
+    auto *self = static_cast<ClapInstance *>(host ? host->host_data : nullptr);
+    if (!self) {
+        return false;
+    }
+    if (self->ui_callbacks.request_close) {
+        self->ui_callbacks.request_close(self->ui_callbacks.host_data);
+        return true;
+    }
+    return false;
+}
+
+void CLAP_ABI ClapInstance::host_gui_closed(const clap_host_t *host, bool was_destroyed) {
+    auto *self = static_cast<ClapInstance *>(host ? host->host_data : nullptr);
+    if (!self) {
+        return;
+    }
+    if (was_destroyed) {
+        self->ui_open = false;
+    }
+    if (self->ui_callbacks.request_close) {
+        self->ui_callbacks.request_close(self->ui_callbacks.host_data);
+    }
+}
+
+bool CLAP_ABI ClapInstance::host_timer_register(const clap_host_t *host, uint32_t period_ms, clap_id *timer_id) {
+    auto *self = static_cast<ClapInstance *>(host ? host->host_data : nullptr);
+    if (!self || !timer_id) {
+        return false;
+    }
+    const uint32_t clamped_ms = period_ms < 1u ? 1u : period_ms;
+    std::lock_guard<std::mutex> lock(self->timers_mutex);
+    const clap_id id = self->next_timer_id++;
+    HostTimer timer{};
+    timer.id = id;
+    timer.period_ms = clamped_ms;
+    timer.next_fire = std::chrono::steady_clock::now() + std::chrono::milliseconds(clamped_ms);
+    self->host_timers.push_back(timer);
+    *timer_id = id;
+    return true;
+}
+
+bool CLAP_ABI ClapInstance::host_timer_unregister(const clap_host_t *host, clap_id timer_id) {
+    auto *self = static_cast<ClapInstance *>(host ? host->host_data : nullptr);
+    if (!self) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(self->timers_mutex);
+    auto it = std::find_if(self->host_timers.begin(), self->host_timers.end(),
+                           [timer_id](const HostTimer &t) { return t.id == timer_id; });
+    if (it == self->host_timers.end()) {
+        return false;
+    }
+    self->host_timers.erase(it);
+    return true;
+}
+
+#if !defined(_WIN32)
+bool CLAP_ABI ClapInstance::host_posix_fd_register(const clap_host_t *host, int fd, clap_posix_fd_flags_t flags) {
+    auto *self = static_cast<ClapInstance *>(host ? host->host_data : nullptr);
+    if (!self || fd < 0) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(self->fds_mutex);
+    for (auto &entry : self->host_fds) {
+        if (entry.fd == fd) {
+            entry.flags = flags;
+            return true;
+        }
+    }
+    self->host_fds.push_back(HostPosixFd{fd, flags});
+    return true;
+}
+
+bool CLAP_ABI ClapInstance::host_posix_fd_modify(const clap_host_t *host, int fd, clap_posix_fd_flags_t flags) {
+    auto *self = static_cast<ClapInstance *>(host ? host->host_data : nullptr);
+    if (!self || fd < 0) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(self->fds_mutex);
+    for (auto &entry : self->host_fds) {
+        if (entry.fd == fd) {
+            entry.flags = flags;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CLAP_ABI ClapInstance::host_posix_fd_unregister(const clap_host_t *host, int fd) {
+    auto *self = static_cast<ClapInstance *>(host ? host->host_data : nullptr);
+    if (!self) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(self->fds_mutex);
+    auto it = std::find_if(self->host_fds.begin(), self->host_fds.end(),
+                           [fd](const HostPosixFd &entry) { return entry.fd == fd; });
+    if (it == self->host_fds.end()) {
+        return false;
+    }
+    self->host_fds.erase(it);
+    return true;
+}
+#endif
 
 uint32_t CLAP_ABI ClapInstance::in_events_size(const clap_input_events_t *list) {
     auto *self = static_cast<const ClapInstance *>(list ? list->ctx : nullptr);
@@ -731,9 +909,11 @@ void ClapInstance::handle_output_event(const clap_event_header_t *event) {
 }
 
 void ClapInstance::unload_plugin() {
+    close_ui();
     deactivate();
     if (plugin != nullptr) {
         if (plugin->destroy != nullptr) {
+            set_main_thread_to_current();
             plugin->destroy(plugin);
         }
         plugin = nullptr;
@@ -741,6 +921,18 @@ void ClapInstance::unload_plugin() {
     audio_ports_ext = nullptr;
     note_ports_ext = nullptr;
     params_ext = nullptr;
+    state_ext = nullptr;
+    gui_ext = nullptr;
+    timer_support_ext = nullptr;
+    posix_fd_support_ext = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(timers_mutex);
+        host_timers.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lock(fds_mutex);
+        host_fds.clear();
+    }
     module.reset();
     loaded = false;
 
@@ -769,7 +961,7 @@ void ClapInstance::unload_plugin() {
 
 bool ClapInstance::load_plugin(const std::string &uri) {
     unload_plugin();
-    main_thread_id = std::this_thread::get_id();
+    set_main_thread_to_current();
 
     std::string bundle_path;
     std::string target_id;
@@ -835,6 +1027,12 @@ bool ClapInstance::load_plugin(const std::string &uri) {
         note_ports_ext =
             static_cast<const clap_plugin_note_ports_t *>(plugin->get_extension(plugin, CLAP_EXT_NOTE_PORTS));
         params_ext = static_cast<const clap_plugin_params_t *>(plugin->get_extension(plugin, CLAP_EXT_PARAMS));
+        state_ext = static_cast<const clap_plugin_state_t *>(plugin->get_extension(plugin, CLAP_EXT_STATE));
+        gui_ext = static_cast<const clap_plugin_gui_t *>(plugin->get_extension(plugin, CLAP_EXT_GUI));
+        timer_support_ext =
+            static_cast<const clap_plugin_timer_support_t *>(plugin->get_extension(plugin, CLAP_EXT_TIMER_SUPPORT));
+        posix_fd_support_ext = static_cast<const clap_plugin_posix_fd_support_t *>(
+            plugin->get_extension(plugin, CLAP_EXT_POSIX_FD_SUPPORT));
     }
 
     query_audio_ports();
@@ -1100,7 +1298,7 @@ bool ClapInstance::activate() {
         }
     }
 
-    main_thread_id = std::this_thread::get_id();
+    set_main_thread_to_current();
     if (!plugin->activate(plugin, sample_rate, 1u, static_cast<uint32_t>(max_frames))) {
         std::fprintf(stderr, "clap-host: plugin->activate() failed for '%s'\n", plugin_id.c_str());
         return false;
@@ -1117,13 +1315,17 @@ void ClapInstance::deactivate() {
         return;
     }
     if (processing_started && plugin->stop_processing != nullptr) {
+        {
+            std::lock_guard<std::mutex> lock(thread_id_mutex);
+            audio_thread_id = std::this_thread::get_id();
+        }
         in_audio_process.store(true, std::memory_order_release);
         plugin->stop_processing(plugin);
         in_audio_process.store(false, std::memory_order_release);
         processing_started = false;
     }
     if (plugin->deactivate != nullptr) {
-        main_thread_id = std::this_thread::get_id();
+        set_main_thread_to_current();
         plugin->deactivate(plugin);
     }
     active = false;
@@ -1255,6 +1457,10 @@ int ClapInstance::perform(int32_t frames) {
     process.in_events = &in_events;
     process.out_events = &out_events;
 
+    {
+        std::lock_guard<std::mutex> lock(thread_id_mutex);
+        audio_thread_id = std::this_thread::get_id();
+    }
     in_audio_process.store(true, std::memory_order_release);
 
     if (!processing_started) {
@@ -1275,8 +1481,13 @@ int ClapInstance::perform(int32_t frames) {
     }
 
     // Service deferred main-thread callback if called on the main thread (e.g. CLI rendering)
-    if (callback_requested.exchange(false, std::memory_order_acq_rel)) {
-        if (plugin->on_main_thread != nullptr && std::this_thread::get_id() == main_thread_id) {
+    bool is_main = false;
+    {
+        std::lock_guard<std::mutex> lock(thread_id_mutex);
+        is_main = (std::this_thread::get_id() == main_thread_id);
+    }
+    if (is_main && callback_requested.exchange(false, std::memory_order_acq_rel)) {
+        if (plugin->on_main_thread != nullptr) {
             plugin->on_main_thread(plugin);
         }
     }
@@ -1443,6 +1654,429 @@ void ClapInstance::dump_info() const {
     }
     std::printf("  Note Input Ports: %zu, Note Output Ports: %zu\n", in_note_ports.size(), out_note_ports.size());
     std::printf("  Parameters: %zu input, %zu output\n", input_params.size(), output_params.size());
+}
+
+void ClapInstance::refresh_parameter_values() {
+    if (!loaded || plugin == nullptr || params_ext == nullptr || params_ext->get_value == nullptr) {
+        return;
+    }
+    for (auto &p : input_params) {
+        double val = 0.0;
+        if (params_ext->get_value(plugin, p.id, &val)) {
+            p.value.store(static_cast<float>(val), std::memory_order_relaxed);
+        }
+    }
+    for (auto &p : output_params) {
+        double val = 0.0;
+        if (params_ext->get_value(plugin, p.id, &val)) {
+            p.value.store(static_cast<float>(val), std::memory_order_relaxed);
+        }
+    }
+}
+
+namespace {
+
+struct VectorOStreamCtx {
+    std::vector<uint8_t> *out = nullptr;
+};
+
+int64_t CLAP_ABI vector_ostream_write(const clap_ostream_t *stream, const void *buffer, uint64_t size) {
+    auto *ctx = static_cast<VectorOStreamCtx *>(stream ? stream->ctx : nullptr);
+    if (!ctx || !ctx->out || (!buffer && size > 0)) {
+        return -1;
+    }
+    if (size == 0) {
+        return 0;
+    }
+    const auto *bytes = static_cast<const uint8_t *>(buffer);
+    ctx->out->insert(ctx->out->end(), bytes, bytes + static_cast<size_t>(size));
+    return static_cast<int64_t>(size);
+}
+
+struct BufferIStreamCtx {
+    const uint8_t *data = nullptr;
+    size_t size = 0;
+    size_t offset = 0;
+};
+
+int64_t CLAP_ABI buffer_istream_read(const clap_istream_t *stream, void *buffer, uint64_t size) {
+    auto *ctx = static_cast<BufferIStreamCtx *>(stream ? stream->ctx : nullptr);
+    if (!ctx || (!buffer && size > 0)) {
+        return -1;
+    }
+    if (ctx->offset >= ctx->size || size == 0) {
+        return 0;
+    }
+    const size_t avail = ctx->size - ctx->offset;
+    const size_t to_copy = static_cast<size_t>(std::min<uint64_t>(avail, size));
+    std::memcpy(buffer, ctx->data + ctx->offset, to_copy);
+    ctx->offset += to_copy;
+    return static_cast<int64_t>(to_copy);
+}
+
+const char *resolve_clap_window_api(const char *window_api) {
+    if (window_api != nullptr) {
+        if (std::strcmp(window_api, "x11") == 0) {
+            return CLAP_WINDOW_API_X11;
+        }
+        if (std::strcmp(window_api, "win32") == 0) {
+            return CLAP_WINDOW_API_WIN32;
+        }
+        if (std::strcmp(window_api, "cocoa") == 0) {
+            return CLAP_WINDOW_API_COCOA;
+        }
+    }
+#if defined(_WIN32)
+    return CLAP_WINDOW_API_WIN32;
+#elif defined(__APPLE__)
+    return CLAP_WINDOW_API_COCOA;
+#else
+    return CLAP_WINDOW_API_X11;
+#endif
+}
+
+} // namespace
+
+bool ClapInstance::get_state(std::vector<uint8_t> &out_data) {
+    out_data.clear();
+    if (!loaded || plugin == nullptr || state_ext == nullptr || state_ext->save == nullptr) {
+        return false;
+    }
+    set_main_thread_to_current();
+
+    // If audio processing is not running yet (e.g. headless/paused), flush pending parameter changes
+    // into the plugin before snapshotting state so recent set_input_parameter_value() calls are captured.
+    if (!processing_started && !in_audio_process.load(std::memory_order_acquire) && params_ext != nullptr &&
+        params_ext->flush != nullptr) {
+        std::vector<PendingParamChange> to_flush;
+        {
+            std::lock_guard<std::mutex> lock(param_mutex);
+            to_flush.swap(pending_param_changes);
+        }
+        if (!to_flush.empty()) {
+            process_in_events.clear();
+            for (const auto &chg : to_flush) {
+                ClapEventStorage storage{};
+                storage.param_value.header.size = sizeof(clap_event_param_value_t);
+                storage.param_value.header.time = 0;
+                storage.param_value.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+                storage.param_value.header.type = CLAP_EVENT_PARAM_VALUE;
+                storage.param_value.header.flags = 0;
+                storage.param_value.param_id = chg.id;
+                storage.param_value.cookie = chg.cookie;
+                storage.param_value.note_id = -1;
+                storage.param_value.port_index = -1;
+                storage.param_value.channel = -1;
+                storage.param_value.key = -1;
+                storage.param_value.value = chg.value;
+                process_in_events.push_back(storage);
+            }
+            clap_input_events_t in_events{};
+            in_events.ctx = this;
+            in_events.size = in_events_size;
+            in_events.get = in_events_get;
+            clap_output_events_t out_events{};
+            out_events.ctx = this;
+            out_events.try_push = out_events_try_push;
+            params_ext->flush(plugin, &in_events, &out_events);
+            process_in_events.clear();
+        }
+    }
+
+    VectorOStreamCtx ctx{&out_data};
+    clap_ostream_t stream{};
+    stream.ctx = &ctx;
+    stream.write = vector_ostream_write;
+
+    if (!state_ext->save(plugin, &stream)) {
+        out_data.clear();
+        return false;
+    }
+    return true;
+}
+
+bool ClapInstance::set_state(const uint8_t *data, size_t size) {
+    if (!loaded || plugin == nullptr || state_ext == nullptr || state_ext->load == nullptr || data == nullptr ||
+        size == 0) {
+        return false;
+    }
+    set_main_thread_to_current();
+
+    {
+        std::lock_guard<std::mutex> lock(param_mutex);
+        pending_param_changes.clear();
+    }
+
+    BufferIStreamCtx ctx{data, size, 0};
+    clap_istream_t stream{};
+    stream.ctx = &ctx;
+    stream.read = buffer_istream_read;
+
+    if (!state_ext->load(plugin, &stream)) {
+        return false;
+    }
+
+    refresh_parameter_values();
+    if (callback_requested.exchange(false, std::memory_order_acq_rel) && plugin->on_main_thread != nullptr) {
+        plugin->on_main_thread(plugin);
+    }
+    return true;
+}
+
+int ClapInstance::has_ui() const {
+    if (!loaded || plugin == nullptr || gui_ext == nullptr || gui_ext->is_api_supported == nullptr ||
+        gui_ext->create == nullptr) {
+        return AUDIO_PLUGIN_HOST_UI_NONE;
+    }
+    const char *api = resolve_clap_window_api(nullptr);
+    if (gui_ext->is_api_supported(plugin, api, false)) {
+        return AUDIO_PLUGIN_HOST_UI_EMBEDDED;
+    }
+    if (gui_ext->is_api_supported(plugin, api, true)) {
+        return AUDIO_PLUGIN_HOST_UI_FLOATING;
+    }
+    return AUDIO_PLUGIN_HOST_UI_NONE;
+}
+
+bool ClapInstance::open_ui(const char *window_api, void *parent_window, const AudioPluginHostUiHostCallbacks *callbacks,
+                           int32_t *out_width, int32_t *out_height, int *out_resizable) {
+    if (!loaded || plugin == nullptr || gui_ext == nullptr || gui_ext->create == nullptr) {
+        return false;
+    }
+    if (ui_open) {
+        close_ui();
+    }
+    set_main_thread_to_current();
+
+    const char *clap_api = resolve_clap_window_api(window_api);
+    const bool floating = (parent_window == nullptr);
+    if (gui_ext->is_api_supported != nullptr && !gui_ext->is_api_supported(plugin, clap_api, floating)) {
+        std::fprintf(stderr, "clap-host: GUI API '%s' (floating=%d) not supported by '%s'\n", clap_api,
+                     floating ? 1 : 0, plugin_name.c_str());
+        return false;
+    }
+
+    if (callbacks != nullptr) {
+        ui_callbacks = *callbacks;
+    } else {
+        std::memset(&ui_callbacks, 0, sizeof(ui_callbacks));
+    }
+
+    if (!gui_ext->create(plugin, clap_api, floating)) {
+        std::fprintf(stderr, "clap-host: gui->create() failed for '%s'\n", plugin_name.c_str());
+        std::memset(&ui_callbacks, 0, sizeof(ui_callbacks));
+        return false;
+    }
+
+    if (gui_ext->set_scale != nullptr) {
+        gui_ext->set_scale(plugin, 1.0);
+    }
+
+    uint32_t width = 640;
+    uint32_t height = 480;
+    if (gui_ext->get_size != nullptr) {
+        uint32_t w = 0;
+        uint32_t h = 0;
+        if (gui_ext->get_size(plugin, &w, &h) && w > 0 && h > 0) {
+            width = w;
+            height = h;
+        }
+    }
+
+    bool resizable = false;
+    if (gui_ext->can_resize != nullptr) {
+        resizable = gui_ext->can_resize(plugin);
+    }
+
+    if (!floating) {
+        if (gui_ext->set_parent == nullptr) {
+            if (gui_ext->destroy != nullptr) {
+                gui_ext->destroy(plugin);
+            }
+            std::memset(&ui_callbacks, 0, sizeof(ui_callbacks));
+            return false;
+        }
+        clap_window_t win{};
+        win.api = clap_api;
+        if (std::strcmp(clap_api, CLAP_WINDOW_API_X11) == 0) {
+            win.x11 = static_cast<clap_xwnd>(reinterpret_cast<uintptr_t>(parent_window));
+        } else if (std::strcmp(clap_api, CLAP_WINDOW_API_WIN32) == 0) {
+            win.win32 = static_cast<clap_hwnd>(parent_window);
+        } else if (std::strcmp(clap_api, CLAP_WINDOW_API_COCOA) == 0) {
+            win.cocoa = static_cast<clap_nsview>(parent_window);
+        } else {
+            win.ptr = parent_window;
+        }
+
+        if (!gui_ext->set_parent(plugin, &win)) {
+            std::fprintf(stderr, "clap-host: gui->set_parent() failed for '%s'\n", plugin_name.c_str());
+            if (gui_ext->destroy != nullptr) {
+                gui_ext->destroy(plugin);
+            }
+            std::memset(&ui_callbacks, 0, sizeof(ui_callbacks));
+            return false;
+        }
+    }
+
+    if (gui_ext->show != nullptr) {
+        gui_ext->show(plugin);
+    }
+
+    // Re-query size in case set_parent/show adjusted dimensions.
+    if (gui_ext->get_size != nullptr) {
+        uint32_t w = 0;
+        uint32_t h = 0;
+        if (gui_ext->get_size(plugin, &w, &h) && w > 0 && h > 0) {
+            width = w;
+            height = h;
+        }
+    }
+
+    ui_open = true;
+    ui_is_floating = floating;
+
+    if (out_width != nullptr) {
+        *out_width = static_cast<int32_t>(width);
+    }
+    if (out_height != nullptr) {
+        *out_height = static_cast<int32_t>(height);
+    }
+    if (out_resizable != nullptr) {
+        *out_resizable = resizable ? 1 : 0;
+    }
+    return true;
+}
+
+void ClapInstance::resize_ui(int32_t width, int32_t height) {
+    if (!ui_open || !loaded || plugin == nullptr || gui_ext == nullptr) {
+        return;
+    }
+    set_main_thread_to_current();
+
+    uint32_t w = width > 0 ? static_cast<uint32_t>(width) : 1u;
+    uint32_t h = height > 0 ? static_cast<uint32_t>(height) : 1u;
+    if (gui_ext->adjust_size != nullptr) {
+        gui_ext->adjust_size(plugin, &w, &h);
+    }
+    if (gui_ext->set_size != nullptr) {
+        gui_ext->set_size(plugin, w, h);
+    }
+}
+
+void ClapInstance::poll_ui() {
+    if (!loaded || plugin == nullptr) {
+        return;
+    }
+    set_main_thread_to_current();
+
+    if (callback_requested.exchange(false, std::memory_order_acq_rel) && plugin->on_main_thread != nullptr) {
+        plugin->on_main_thread(plugin);
+    }
+
+    if (params_rescan_values_requested.exchange(false, std::memory_order_acq_rel)) {
+        refresh_parameter_values();
+    }
+
+    if (params_flush_requested.exchange(false, std::memory_order_acq_rel) && !active && params_ext != nullptr &&
+        params_ext->flush != nullptr) {
+        clap_input_events_t in_events{};
+        in_events.ctx = this;
+        in_events.size = in_events_size;
+        in_events.get = in_events_get;
+        clap_output_events_t out_events{};
+        out_events.ctx = this;
+        out_events.try_push = out_events_try_push;
+        process_in_events.clear();
+        params_ext->flush(plugin, &in_events, &out_events);
+    }
+
+    // Service CLAP host timers
+    if (timer_support_ext != nullptr && timer_support_ext->on_timer != nullptr) {
+        const auto now = std::chrono::steady_clock::now();
+        std::vector<clap_id> due_ids;
+        {
+            std::lock_guard<std::mutex> lock(timers_mutex);
+            for (auto &t : host_timers) {
+                if (now >= t.next_fire) {
+                    due_ids.push_back(t.id);
+                    t.next_fire = now + std::chrono::milliseconds(t.period_ms);
+                }
+            }
+        }
+        for (clap_id id : due_ids) {
+            if (!ui_open && !loaded) {
+                break;
+            }
+            timer_support_ext->on_timer(plugin, id);
+        }
+    }
+
+#if !defined(_WIN32)
+    // Service CLAP POSIX file descriptor notifications (e.g. X11 connection FD)
+    if (posix_fd_support_ext != nullptr && posix_fd_support_ext->on_fd != nullptr) {
+        std::vector<HostPosixFd> snapshot;
+        {
+            std::lock_guard<std::mutex> lock(fds_mutex);
+            snapshot = host_fds;
+        }
+        if (!snapshot.empty()) {
+            std::vector<struct pollfd> pfds(snapshot.size());
+            for (size_t i = 0; i < snapshot.size(); ++i) {
+                pfds[i].fd = snapshot[i].fd;
+                pfds[i].events = 0;
+                pfds[i].revents = 0;
+                if (snapshot[i].flags & CLAP_POSIX_FD_READ) {
+                    pfds[i].events |= POLLIN;
+                }
+                if (snapshot[i].flags & CLAP_POSIX_FD_WRITE) {
+                    pfds[i].events |= POLLOUT;
+                }
+            }
+            const int ready = ::poll(pfds.data(), static_cast<nfds_t>(pfds.size()), 0);
+            if (ready > 0) {
+                for (size_t i = 0; i < pfds.size(); ++i) {
+                    if (pfds[i].revents == 0) {
+                        continue;
+                    }
+                    clap_posix_fd_flags_t ev_flags = 0;
+                    if (pfds[i].revents & POLLIN) {
+                        ev_flags |= CLAP_POSIX_FD_READ;
+                    }
+                    if (pfds[i].revents & POLLOUT) {
+                        ev_flags |= CLAP_POSIX_FD_WRITE;
+                    }
+                    if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                        ev_flags |= CLAP_POSIX_FD_ERROR;
+                    }
+                    if (ev_flags != 0) {
+                        posix_fd_support_ext->on_fd(plugin, pfds[i].fd, ev_flags);
+                    }
+                }
+            }
+        }
+    }
+#endif
+}
+
+void ClapInstance::close_ui() {
+    if (!ui_open) {
+        return;
+    }
+    set_main_thread_to_current();
+    ui_open = false;
+    ui_is_floating = false;
+
+    if (plugin != nullptr && gui_ext != nullptr) {
+        if (gui_ext->hide != nullptr) {
+            gui_ext->hide(plugin);
+        }
+        if (gui_ext->destroy != nullptr) {
+            gui_ext->destroy(plugin);
+        }
+    }
+
+    std::memset(&ui_callbacks, 0, sizeof(ui_callbacks));
+    refresh_parameter_values();
 }
 
 } // namespace clap_backend
