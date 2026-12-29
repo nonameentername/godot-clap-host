@@ -201,6 +201,68 @@ static const clap_plugin_params_t kParamsExt = {
     .flush = params_flush,
 };
 
+typedef struct SimplePluginState {
+    uint32_t magic;
+    double gain;
+} SimplePluginState;
+
+static const uint32_t kSimpleStateMagic = 0x534D504Cu; // "SMPL"
+
+static bool CLAP_ABI state_save(const clap_plugin_t *plugin, const clap_ostream_t *stream) {
+    if (plugin == NULL || stream == NULL || stream->write == NULL) {
+        return false;
+    }
+    const SimplePlugin *p = (const SimplePlugin *)plugin->plugin_data;
+    SimplePluginState st;
+    st.magic = kSimpleStateMagic;
+    st.gain = p->gain;
+    const uint8_t *ptr = (const uint8_t *)&st;
+    size_t remaining = sizeof(st);
+    while (remaining > 0) {
+        int64_t written = stream->write(stream, ptr, remaining);
+        if (written <= 0) {
+            return false;
+        }
+        ptr += (size_t)written;
+        remaining -= (size_t)written;
+    }
+    return true;
+}
+
+static bool CLAP_ABI state_load(const clap_plugin_t *plugin, const clap_istream_t *stream) {
+    if (plugin == NULL || stream == NULL || stream->read == NULL) {
+        return false;
+    }
+    SimplePlugin *p = (SimplePlugin *)plugin->plugin_data;
+    SimplePluginState st;
+    uint8_t *ptr = (uint8_t *)&st;
+    size_t remaining = sizeof(st);
+    while (remaining > 0) {
+        int64_t got = stream->read(stream, ptr, remaining);
+        if (got <= 0) {
+            return false;
+        }
+        ptr += (size_t)got;
+        remaining -= (size_t)got;
+    }
+    if (st.magic != kSimpleStateMagic) {
+        return false;
+    }
+    if (st.gain < 0.0) {
+        st.gain = 0.0;
+    }
+    if (st.gain > 1.0) {
+        st.gain = 1.0;
+    }
+    p->gain = st.gain;
+    return true;
+}
+
+static const clap_plugin_state_t kStateExt = {
+    .save = state_save,
+    .load = state_load,
+};
+
 static bool CLAP_ABI plugin_init(const clap_plugin_t *plugin) {
     (void)plugin;
     return true;
@@ -309,6 +371,9 @@ static const void *CLAP_ABI plugin_get_extension(const clap_plugin_t *plugin, co
     }
     if (strcmp(id, CLAP_EXT_PARAMS) == 0) {
         return &kParamsExt;
+    }
+    if (strcmp(id, CLAP_EXT_STATE) == 0) {
+        return &kStateExt;
     }
     return NULL;
 }

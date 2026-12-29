@@ -6,6 +6,7 @@
 #include <clap/clap.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -152,6 +153,10 @@ private:
     const clap_plugin_audio_ports_t *audio_ports_ext = nullptr;
     const clap_plugin_note_ports_t *note_ports_ext = nullptr;
     const clap_plugin_params_t *params_ext = nullptr;
+    const clap_plugin_state_t *state_ext = nullptr;
+    const clap_plugin_gui_t *gui_ext = nullptr;
+    const clap_plugin_timer_support_t *timer_support_ext = nullptr;
+    const clap_plugin_posix_fd_support_t *posix_fd_support_ext = nullptr;
 
     clap_host_t host{};
     clap_host_log_t host_log{};
@@ -160,16 +165,47 @@ private:
     clap_host_audio_ports_t host_audio_ports{};
     clap_host_note_ports_t host_note_ports{};
     clap_host_latency_t host_latency{};
+    clap_host_state_t host_state{};
+    clap_host_gui_t host_gui{};
+    clap_host_timer_support_t host_timer_support{};
+#if !defined(_WIN32)
+    clap_host_posix_fd_support_t host_posix_fd_support{};
+#endif
 
+    struct HostTimer {
+        clap_id id = CLAP_INVALID_ID;
+        uint32_t period_ms = 0;
+        std::chrono::steady_clock::time_point next_fire{};
+    };
+
+    struct HostPosixFd {
+        int fd = -1;
+        clap_posix_fd_flags_t flags = 0;
+    };
+
+    std::mutex thread_id_mutex;
     std::thread::id main_thread_id;
+    std::thread::id audio_thread_id;
     std::atomic<bool> in_audio_process{false};
     std::atomic<bool> callback_requested{false};
     std::atomic<bool> restart_requested{false};
     std::atomic<bool> params_flush_requested{false};
+    std::atomic<bool> params_rescan_values_requested{false};
 
     bool loaded = false;
     bool active = false;
     bool processing_started = false;
+
+    bool ui_open = false;
+    bool ui_is_floating = false;
+    AudioPluginHostUiHostCallbacks ui_callbacks{};
+
+    std::mutex timers_mutex;
+    clap_id next_timer_id = 1;
+    std::vector<HostTimer> host_timers;
+
+    std::mutex fds_mutex;
+    std::vector<HostPosixFd> host_fds;
 
     std::vector<AudioPortInfo> in_audio_ports;
     std::vector<AudioPortInfo> out_audio_ports;
@@ -206,6 +242,8 @@ private:
     void query_audio_ports();
     void query_note_ports();
     void query_parameters();
+    void refresh_parameter_values();
+    void set_main_thread_to_current();
     void unload_plugin();
 
     void handle_output_event(const clap_event_header_t *event);
@@ -226,6 +264,19 @@ private:
     static uint32_t CLAP_ABI host_note_ports_supported_dialects(const clap_host_t *host);
     static void CLAP_ABI host_note_ports_rescan(const clap_host_t *host, uint32_t flags);
     static void CLAP_ABI host_latency_changed(const clap_host_t *host);
+    static void CLAP_ABI host_state_mark_dirty(const clap_host_t *host);
+    static void CLAP_ABI host_gui_resize_hints_changed(const clap_host_t *host);
+    static bool CLAP_ABI host_gui_request_resize(const clap_host_t *host, uint32_t width, uint32_t height);
+    static bool CLAP_ABI host_gui_request_show(const clap_host_t *host);
+    static bool CLAP_ABI host_gui_request_hide(const clap_host_t *host);
+    static void CLAP_ABI host_gui_closed(const clap_host_t *host, bool was_destroyed);
+    static bool CLAP_ABI host_timer_register(const clap_host_t *host, uint32_t period_ms, clap_id *timer_id);
+    static bool CLAP_ABI host_timer_unregister(const clap_host_t *host, clap_id timer_id);
+#if !defined(_WIN32)
+    static bool CLAP_ABI host_posix_fd_register(const clap_host_t *host, int fd, clap_posix_fd_flags_t flags);
+    static bool CLAP_ABI host_posix_fd_modify(const clap_host_t *host, int fd, clap_posix_fd_flags_t flags);
+    static bool CLAP_ABI host_posix_fd_unregister(const clap_host_t *host, int fd);
+#endif
 
     // Static CLAP event list callbacks
     static uint32_t CLAP_ABI in_events_size(const clap_input_events_t *list);
@@ -279,6 +330,16 @@ public:
     void set_output_parameter_value(int32_t index, float value);
 
     void dump_info() const;
+
+    bool get_state(std::vector<uint8_t> &out_data);
+    bool set_state(const uint8_t *data, size_t size);
+
+    int has_ui() const;
+    bool open_ui(const char *window_api, void *parent_window, const AudioPluginHostUiHostCallbacks *callbacks,
+                 int32_t *out_width, int32_t *out_height, int *out_resizable);
+    void resize_ui(int32_t width, int32_t height);
+    void poll_ui();
+    void close_ui();
 };
 
 } // namespace clap_backend
