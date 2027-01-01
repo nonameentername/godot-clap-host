@@ -45,10 +45,14 @@ std::string to_lower_ascii(std::string s) {
 }
 
 bool ends_with_clap(const std::string &path) {
-    if (path.size() < 5) {
+    if (path.size() <= 5) {
         return false;
     }
-    return to_lower_ascii(path.substr(path.size() - 5)) == ".clap";
+    const std::string filename = fs::path(path).filename().string();
+    if (filename.size() <= 5) {
+        return false;
+    }
+    return to_lower_ascii(filename.substr(filename.size() - 5)) == ".clap";
 }
 
 std::string canonical_or_raw(const std::string &path) {
